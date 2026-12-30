@@ -26,6 +26,8 @@ class KeyboardView(private val ime: KeyboardService) : View(ime) {
     private var ctrl = false
     private var secret = false
     private var grab = 0 // 1 moving, 2 resizing
+    private var startW = 92
+    private var startH = 48
     private val panel = RectF()
     private val night = resources.configuration.uiMode and 48 == 32
     private fun hex(light: String, dark: String) = Color.parseColor(if (night) dark else light)
@@ -181,16 +183,42 @@ class KeyboardView(private val ime: KeyboardService) : View(ime) {
     private fun handle() = if (floating()) 28 * dp else 0f
     private fun total() = rows.fold(handle() * 2) { sum, row -> sum + rowHeight(row) }
 
+    /** Height of the phone's back/home/recents bar where it overlaps the keyboard. */
+    private fun navBar(): Int {
+        val insets = rootWindowInsets ?: return 0
+        return if (android.os.Build.VERSION.SDK_INT >= 30)
+            insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+        else insets.systemWindowInsetBottom
+    }
+
+    override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
+        requestLayout()
+        return super.onApplyWindowInsets(insets)
+    }
+
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
-        val lift = if (floating()) num("y", 0) else 0
-        setMeasuredDimension(MeasureSpec.getSize(widthSpec), (total() + lift).toInt())
+        val screen = resources.displayMetrics.heightPixels
+        val room = MeasureSpec.getSize(heightSpec)
+        val height = if (!floating()) total().toInt() + navBar()
+            else if (room > 0) minOf(room, screen) else screen
+        setMeasuredDimension(MeasureSpec.getSize(widthSpec), height)
     }
 
     private fun place() {
-        val wide = if (floating()) width * num("w", 92) / 100f else width.toFloat()
-        val left = (width - wide) * num("x", 50) / 100f
-        panel.set(left, 0f, left + wide, total())
-        var y = handle()
+        val float = floating()
+        val wide = if (float) width * num("w", 92) / 100f else width.toFloat()
+        val tall = total()
+        var left = 0f
+        var top = 0f
+        if (float) {
+            // Up to 60% may hang off either side, and all but the drag bar off the bottom.
+            val startLeft = num("fx", ((width - wide) / 2).toInt()).toFloat()
+            val startTop = num("fy", (height - tall - navBar() - 40 * dp).toInt()).toFloat()
+            left = startLeft.coerceIn(-wide * 0.6f, width - wide * 0.4f)
+            top = startTop.coerceIn(0f, maxOf(0f, height - navBar() - handle()))
+        }
+        panel.set(left, top, left + wide, top + tall)
+        var y = top + handle()
         for (row in rows) {
             val sum = row.sumOf { it.weight.toDouble() }.toFloat()
             val inset = if (row.size == 9 && row[0].label.equals("a", true)) wide * 0.05f else 0f
@@ -208,12 +236,13 @@ class KeyboardView(private val ime: KeyboardService) : View(ime) {
         place()
         paint.style = Paint.Style.FILL
         paint.color = cBg
-        canvas.drawRoundRect(panel, handle() / 2, handle() / 2, paint)
+        if (floating()) canvas.drawRoundRect(panel, 14 * dp, 14 * dp, paint)
+        else canvas.drawColor(cBg)
         if (floating()) {
             paint.color = cText; paint.textSize = 12 * dp
-            canvas.drawText("━━━", panel.centerX(), 18 * dp, paint)
-            canvas.drawText("Reset", panel.left + 30 * dp, 18 * dp, paint)
-            canvas.drawText("Dock", panel.right - 30 * dp, 18 * dp, paint)
+            canvas.drawText("━━━", panel.centerX(), panel.top + 18 * dp, paint)
+            canvas.drawText("Reset", panel.left + 30 * dp, panel.top + 18 * dp, paint)
+            canvas.drawText("Dock", panel.right - 30 * dp, panel.top + 18 * dp, paint)
             canvas.drawText("◢", panel.right - 14 * dp, panel.bottom - 8 * dp, paint)
         }
         for (k in rows.flatten()) {
@@ -239,11 +268,13 @@ class KeyboardView(private val ime: KeyboardService) : View(ime) {
         down = rows.flatten().firstOrNull { it.box.contains(x, y) }
         startX = x; startY = y; lastX = x; lastY = y; dragged = false; grab = 0
         if (floating() && panel.contains(x, y)) {
-            if (y < handle()) {
-                if (x < panel.left + 60 * dp) { store.edit().remove("x").remove("y").remove("w").apply(); build() }
+            if (y < panel.top + handle()) {
+                if (x < panel.left + 60 * dp) { store.edit().remove("fx").remove("fy").remove("w").remove("h").apply(); build() }
                 else if (x > panel.right - 60 * dp) flip("float")
                 else grab = 1
-            } else if (y > panel.bottom - handle() && x > panel.right - 40 * dp) grab = 2
+            } else if (y > panel.bottom - handle() && x > panel.right - 48 * dp) {
+                grab = 2; startW = num("w", 92); startH = num("h", 48)
+            }
         }
         path.clear(); path.add(PointF(x, y))
         if (down != null && on("haptics")) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -301,17 +332,16 @@ class KeyboardView(private val ime: KeyboardService) : View(ime) {
     }
 
     private fun drag(x: Float, y: Float) {
-        val dx = x - lastX
         if (grab == 1) {
-            val spare = width - panel.width()
-            if (spare > 1) store.edit().putInt("x", (num("x", 50) + dx * 100 / spare).toInt().coerceIn(0, 100)).apply()
-            val limit = (resources.displayMetrics.heightPixels * 0.45f).toInt()
-            store.edit().putInt("y", (num("y", 0) - (y - startY)).toInt().coerceIn(0, limit)).apply()
+            store.edit().putInt("fx", (panel.left + x - lastX).toInt())
+                .putInt("fy", (panel.top + y - lastY).toInt()).apply()
         } else {
-            store.edit().putInt("w", (num("w", 92) + dx * 100 / width).toInt().coerceIn(75, 100))
-                .putInt("h", (num("h", 48) - ((y - startY) / dp / 4).toInt()).coerceIn(44, 64)).apply()
+            val w = (startW + (x - startX) * 100 / width).toInt().coerceIn(60, 100)
+            val h = (startH + (y - startY) / dp / 6).toInt().coerceIn(40, 64)
+            store.edit().putInt("w", w).putInt("h", h).apply()
         }
         lastX = x; lastY = y
+        place()
         requestLayout(); invalidate()
     }
 

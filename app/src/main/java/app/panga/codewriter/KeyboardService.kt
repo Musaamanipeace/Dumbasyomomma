@@ -117,6 +117,8 @@ class KeyboardService : InputMethodService() {
             currentInputConnection?.sendKeyEvent(KeyEvent(0, 0, action, code, 0, meta))
     }
 
+    override fun onEvaluateFullscreenMode() = false
+
     override fun onComputeInsets(out: Insets) {
         super.onComputeInsets(out)
         val view = board ?: return
