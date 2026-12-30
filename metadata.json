@@ -1,0 +1,6 @@
+{
+  "name": "Code Writer",
+  "description": "Native Android system keyboard (InputMethodService) for typing and coding.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
